@@ -57,6 +57,10 @@
   .list-item-sub{ font-size:11px; color:var(--muted); margin-top:2px; }
   .chev{ color:var(--muted); font-size:13px; transition:transform .2s; }
   .list-item.open .chev{ transform:rotate(90deg); }
+  .star-btn{ background:none; border:none; font-size:19px; line-height:1; color:var(--muted-2); cursor:pointer; padding:2px; flex-shrink:0; }
+  .star-btn.active{ color:var(--gold); }
+  .checklist-tick{ width:26px; height:26px; border-radius:50%; background:var(--bg); box-shadow:var(--sh-in-sm); display:flex; align-items:center; justify-content:center; color:var(--gold); flex-shrink:0; }
+  .checklist-tick.checked{ box-shadow:var(--sh-out-sm); }
 
   .layer-block{ margin-top:14px; padding-top:14px; border-top:1px solid rgba(255,255,255,0.06); }
   .layer-label{ font-family:'IBM Plex Mono',monospace; font-size:9.5px; letter-spacing:1px; text-transform:uppercase; color:var(--muted-2); margin-bottom:7px; }
@@ -161,10 +165,164 @@
     { key:'doa', emoji:'🤲', label:'Doa Harian', desc:'Doa harian, doa dalam solat &amp; doa khas', ready:true },
     { key:'surah', emoji:'📖', label:'Surah &amp; Ayat', desc:'Ayat Kursi, surah pendek &amp; Yasin', ready:true },
     { key:'solat', emoji:'🕋', label:'Panduan Solat', desc:'Niat &amp; tatacara pelbagai solat sunat &amp; fardu khas', ready:true },
+    { key:'kiblat', emoji:'🧭', label:'Arah Kiblat', desc:'Kompas kiblat ikut lokasi GPS anda', ready:true },
+    { key:'tasbih', emoji:'📿', label:'Tasbih Digital', desc:'Kiraan zikir dengan sasaran boleh ubah', ready:true },
+    { key:'checklist', emoji:'✅', label:'Semak Solat', desc:'Tandakan solat 5 waktu &amp; jejak streak harian', ready:true },
+    { key:'zakat', emoji:'💰', label:'Kalkulator Zakat', desc:'Zakat fitrah &amp; zakat pendapatan ringkas', ready:true },
+    { key:'favorites', emoji:'⭐', label:'Kegemaran', desc:'Doa, surah &amp; azan yang anda tandakan', ready:true },
   ];
   let currentPage = 'home'; // 'home' or a category key
   let currentSolat = null;  // solat key when inside the Panduan Solat sub-page
   let openId = null;
+  const $ = id => document.getElementById(id);
+
+  // ==================== KEGEMARAN (FAVOURITES) ====================
+  let favorites = new Set();
+  try { favorites = new Set(JSON.parse(localStorage.getItem('iqra_favorites') || '[]')); } catch (e) {}
+  function saveFavorites() { try { localStorage.setItem('iqra_favorites', JSON.stringify(Array.from(favorites))); } catch (e) {} }
+  function toggleFavorite(id, ev) {
+    if (ev) ev.stopPropagation();
+    if (favorites.has(id)) favorites.delete(id); else favorites.add(id);
+    saveFavorites();
+    render();
+  }
+
+  // ==================== CARIAN (SEARCH) ====================
+  let searchQuery = '';
+  function allSearchableItems() {
+    return [
+      ...AZAN.map(i => ({ item:i, kind:'azan' })),
+      ...DOA.map(i => ({ item:i, kind:'doa' })),
+      ...SURAH.map(i => ({ item:i, kind:'surah' })),
+    ];
+  }
+  function searchAll(q) {
+    const needle = q.trim().toLowerCase();
+    if (!needle) return [];
+    return allSearchableItems().filter(x => (x.item.title + ' ' + (x.item.sub || '')).toLowerCase().includes(needle));
+  }
+  function handleSearch(v) {
+    searchQuery = v;
+    render();
+    const el = $('searchInput');
+    if (el) { el.focus(); const len = el.value.length; el.setSelectionRange(len, len); }
+  }
+
+  // ==================== TASBIH DIGITAL ====================
+  let tasbihCount = parseInt(localStorage.getItem('iqra_tasbih_count') || '0', 10) || 0;
+  let tasbihTarget = parseInt(localStorage.getItem('iqra_tasbih_target') || '33', 10) || 33;
+  function saveTasbih() { try { localStorage.setItem('iqra_tasbih_count', String(tasbihCount)); localStorage.setItem('iqra_tasbih_target', String(tasbihTarget)); } catch (e) {} }
+  function tasbihTap() {
+    tasbihCount++;
+    if (navigator.vibrate) navigator.vibrate(tasbihCount % tasbihTarget === 0 ? [40, 60, 40] : 12);
+    saveTasbih();
+    render();
+  }
+  function tasbihReset() { tasbihCount = 0; saveTasbih(); render(); }
+  function setTasbihTarget(n) { tasbihTarget = n; saveTasbih(); render(); }
+
+  // ==================== ARAH KIBLAT ====================
+  let kiblatBearing = null;
+  let kiblatError = '';
+  let kiblatLoading = false;
+  let kiblatHeading = null;
+  let kiblatOrientationActive = false;
+  function computeQiblaBearing(lat, lon) {
+    const kaabaLat = 21.4225 * Math.PI / 180, kaabaLon = 39.8262 * Math.PI / 180;
+    const phi = lat * Math.PI / 180, lambda = lon * Math.PI / 180;
+    const dLon = kaabaLon - lambda;
+    const y = Math.sin(dLon) * Math.cos(kaabaLat);
+    const x = Math.cos(phi) * Math.sin(kaabaLat) - Math.sin(phi) * Math.cos(kaabaLat) * Math.cos(dLon);
+    return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  }
+  function locateKiblat() {
+    if (!navigator.geolocation) { kiblatError = 'Peranti/pelayar ini tidak menyokong geolokasi.'; render(); return; }
+    kiblatLoading = true; kiblatError = ''; render();
+    navigator.geolocation.getCurrentPosition(
+      pos => { kiblatBearing = computeQiblaBearing(pos.coords.latitude, pos.coords.longitude); kiblatLoading = false; render(); },
+      err => { kiblatLoading = false; kiblatError = 'Tidak dapat kesan lokasi (' + err.message + '). Sila benarkan kebenaran lokasi dalam pelayar dan cuba lagi.'; render(); },
+      { enableHighAccuracy:true, timeout:10000 }
+    );
+  }
+  function enableCompass() {
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      DeviceOrientationEvent.requestPermission().then(state => {
+        if (state === 'granted') startCompassListener();
+        else { kiblatError = 'Kebenaran kompas ditolak. Anda masih boleh guna sudut kiblat di atas secara manual.'; render(); }
+      }).catch(() => { kiblatError = 'Tidak dapat mengakses kompas peranti ini.'; render(); });
+    } else {
+      startCompassListener();
+    }
+  }
+  function startCompassListener() {
+    kiblatOrientationActive = true;
+    window.addEventListener('deviceorientationabsolute', handleOrientation, true);
+    window.addEventListener('deviceorientation', handleOrientation, true);
+    render();
+  }
+  function handleOrientation(e) {
+    let heading = null;
+    if (typeof e.webkitCompassHeading === 'number') heading = e.webkitCompassHeading;
+    else if (typeof e.alpha === 'number') heading = 360 - e.alpha;
+    if (heading !== null) { kiblatHeading = heading; updateCompassRotation(); }
+  }
+  function updateCompassRotation() {
+    const rose = $('compassRose');
+    if (rose && kiblatHeading !== null) rose.style.transform = 'rotate(' + (-kiblatHeading) + 'deg)';
+  }
+
+  // ==================== SEMAK SOLAT HARIAN ====================
+  const PRAYER_KEYS = [
+    { key:'subuh', label:'Subuh' }, { key:'zohor', label:'Zohor' }, { key:'asar', label:'Asar' },
+    { key:'maghrib', label:'Maghrib' }, { key:'isyak', label:'Isyak' },
+  ];
+  let prayerChecklist = {};
+  try { prayerChecklist = JSON.parse(localStorage.getItem('iqra_checklist') || '{}'); } catch (e) { prayerChecklist = {}; }
+  function saveChecklist() { try { localStorage.setItem('iqra_checklist', JSON.stringify(prayerChecklist)); } catch (e) {} }
+  function toggleChecklistPrayer(key) {
+    const day = todayKey();
+    if (!prayerChecklist[day]) prayerChecklist[day] = {};
+    prayerChecklist[day][key] = !prayerChecklist[day][key];
+    saveChecklist();
+    render();
+  }
+  function isDayComplete(dateObj) {
+    const k = dateObj.getFullYear() + '-' + (dateObj.getMonth() + 1) + '-' + dateObj.getDate();
+    const rec = prayerChecklist[k];
+    return !!rec && PRAYER_KEYS.every(p => rec[p.key]);
+  }
+  function computeStreak() {
+    let streak = 0;
+    let cursor = new Date();
+    if (!isDayComplete(cursor)) cursor.setDate(cursor.getDate() - 1);
+    while (isDayComplete(cursor)) { streak++; cursor.setDate(cursor.getDate() - 1); }
+    return streak;
+  }
+
+  // ==================== KALKULATOR ZAKAT ====================
+  function fmtRM(n) { return 'RM' + (Math.round(n * 100) / 100).toLocaleString('en-MY', { minimumFractionDigits:2, maximumFractionDigits:2 }); }
+  function calcZakatFitrah() {
+    const count = parseInt($('zfCount').value, 10) || 0;
+    const rate = parseFloat($('zfRate').value) || 0;
+    const el = $('zfResult');
+    el.innerHTML = (count > 0 && rate > 0)
+      ? 'Jumlah Zakat Fitrah: <strong>' + fmtRM(count * rate) + '</strong> (' + count + ' jiwa &times; ' + fmtRM(rate) + ' seorang)'
+      : 'Masukkan bilangan jiwa dan kadar seorang untuk kira jumlah.';
+  }
+  function calcZakatIncome() {
+    const income = parseFloat($('ziIncome').value) || 0;
+    const nisab = parseFloat($('ziNisab').value) || 0;
+    const period = $('ziPeriod').value;
+    const annualIncome = period === 'bulan' ? income * 12 : income;
+    const el = $('ziResult');
+    if (!nisab) { el.innerHTML = 'Masukkan nilai nisab semasa (rujuk lembaga zakat negeri anda) untuk kira.'; return; }
+    if (annualIncome < nisab) {
+      el.innerHTML = 'Pendapatan tahunan (' + fmtRM(annualIncome) + ') masih di bawah paras nisab (' + fmtRM(nisab) + ') — zakat pendapatan <strong>tidak wajib</strong> buat masa ini.';
+    } else {
+      const zakatAmount = annualIncome * 0.025;
+      el.innerHTML = 'Zakat Pendapatan (2.5% setahun): <strong>' + fmtRM(zakatAmount) + '</strong> setahun (~' + fmtRM(zakatAmount / 12) + ' sebulan jika mahu bayar berkala).';
+    }
+  }
 
   // ============================================================
   // KANDUNGAN — Arab, Rumi & terjemahan disemak silang dengan
@@ -199,6 +357,48 @@
   ];
 
   const DOA = [
+    { id:'zikir-istighfar-3x', title:'Istighfar Selepas Solat', sub:'Dibaca 3× sebaik selesai salam · Riwayat Muslim (dari Thauban r.a.)',
+      arab:'أَسْتَغْفِرُ اللَّهَ', jawi:'أستغفر الله',
+      rumi:'Astaghfirullah', terjemahan:'Aku memohon keampunan Allah.', ulang:3 },
+    { id:'zikir-selepas-solat-salam', title:'Doa Selepas Solat (As-Salam)', sub:'Dibaca sebaik selesai istighfar 3× · Riwayat Muslim (dari Thauban r.a.)',
+      arab:'اللَّهُمَّ أَنْتَ السَّلَامُ، وَمِنْكَ السَّلَامُ، تَبَارَكْتَ يَا ذَا الْجَلَالِ وَالْإِكْرَامِ',
+      jawi:'اللهمّ أنت السلام، ومنك السلام، تباركت يا ذا الجلال والإكرام',
+      rumi:"Allahumma Antas-Salaam, wa minkas-salaam, tabaarakta yaa Zal-Jalaali wal-Ikraam.",
+      terjemahan:'Ya Allah, Engkaulah Yang Maha Sejahtera, dan daripada-Mu datangnya kesejahteraan. Maha Suci Engkau, wahai Tuhan Yang Memiliki Kebesaran dan Kemuliaan.' },
+    { id:'zikir-tasbih-33', title:'Tasbih Selepas Solat', sub:'Dibaca 33× · Sebahagian daripada zikir tasbih-tahmid-takbir · Riwayat Muslim (dari Abu Hurairah r.a.)',
+      arab:'سُبْحَانَ اللَّهِ', jawi:'سبحان الله',
+      rumi:'Subhaanallah', terjemahan:'Maha Suci Allah.', ulang:33 },
+    { id:'zikir-tahmid-33', title:'Tahmid Selepas Solat', sub:'Dibaca 33× · Sebahagian daripada zikir tasbih-tahmid-takbir · Riwayat Muslim (dari Abu Hurairah r.a.)',
+      arab:'الْحَمْدُ لِلَّهِ', jawi:'الحمد لله',
+      rumi:'Alhamdulillah', terjemahan:'Segala puji bagi Allah.', ulang:33 },
+    { id:'zikir-takbir-33', title:'Takbir Selepas Solat', sub:'Dibaca 33× · Sebahagian daripada zikir tasbih-tahmid-takbir · Riwayat Muslim (dari Abu Hurairah r.a.)',
+      arab:'اللَّهُ أَكْبَرُ', jawi:'الله أكبر',
+      rumi:'Allahu Akbar', terjemahan:'Allah Maha Besar.', ulang:33 },
+    { id:'zikir-penyempurna-100', title:'Kalimah Penyempurna 100', sub:'Dibaca sekali selepas genap 33× tasbih, tahmid &amp; takbir · Riwayat Muslim — fadilat diampunkan dosa walau sebanyak buih di lautan',
+      arab:'لَا إِلَٰهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ، وَهُوَ عَلَى كُلِّ شَيْءٍ قَدِيرٌ',
+      jawi:'لا إله إلا الله وحده لا شريك له، له الملك وله الحمد، وهو على كل شيء قدير',
+      rumi:"Laa ilaaha illallaahu wahdahu laa syariika lah, lahul-mulku wa lahul-hamdu, wa huwa 'alaa kulli syai-in qadiir.",
+      terjemahan:'Tiada Tuhan melainkan Allah Yang Maha Esa, tiada sekutu bagi-Nya. Bagi-Nya kerajaan dan segala puji, dan Dia Maha Berkuasa atas tiap-tiap sesuatu.' },
+    { id:'zikir-sayyidul-istighfar', title:'Sayyidul Istighfar (Zikir Pagi &amp; Petang)', sub:'Penghulu segala istighfar · Dibaca pagi &amp; petang · Riwayat Bukhari (dari Syaddad bin Aus r.a.)',
+      arab:'اَللَّهُمَّ أَنْتَ رَبِّي لَا إِلَٰهَ إِلَّا أَنْتَ، خَلَقْتَنِي وَأَنَا عَبْدُكَ، وَأَنَا عَلَى عَهْدِكَ وَوَعْدِكَ مَا اسْتَطَعْتُ، أَعُوذُ بِكَ مِنْ شَرِّ مَا صَنَعْتُ، أَبُوءُ لَكَ بِنِعْمَتِكَ عَلَيَّ، وَأَبُوءُ بِذَنْبِي فَاغْفِرْ لِي فَإِنَّهُ لَا يَغْفِرُ الذُّنُوبَ إِلَّا أَنْتَ',
+      jawi:'اللهم أنت ربي لا إله إلا أنت، خلقتني وأنا عبدك، وأنا على عهدك ووعدك ما استطعت، أعوذ بك من شر ما صنعت، أبوء لك بنعمتك علي، وأبوء بذنبي فاغفر لي فإنه لا يغفر الذنوب إلا أنت',
+      rumi:"Allahumma anta Rabbii laa ilaaha illaa anta, khalaqtanii wa ana 'abduka, wa ana 'alaa 'ahdika wa wa'dika mastatho'tu, a'uudzu bika min syarri maa shona'tu, abuu-u laka bini'matika 'alayya, wa abuu-u bidzanbii faghfirlii fa-innahu laa yaghfirudz-dzunuuba illaa anta.",
+      terjemahan:'Ya Allah, Engkaulah Tuhanku, tiada Tuhan melainkan Engkau. Engkau menciptakanku dan aku adalah hamba-Mu. Aku berada di atas perjanjian dan janji-Mu semampuku. Aku berlindung kepada-Mu daripada kejahatan yang telah aku lakukan. Aku mengakui nikmat-Mu ke atasku, dan aku mengakui dosaku. Maka ampunilah aku, kerana sesungguhnya tiada yang mengampunkan dosa melainkan Engkau. (Sesiapa membacanya pada waktu pagi dengan penuh yakin lalu meninggal pada hari itu sebelum petang, dia tergolong ahli syurga; begitu juga sebaliknya pada waktu petang.)' },
+    { id:'zikir-pagi-asbahna', title:'Zikir Pagi (Asbahnaa)', sub:'Dibaca selepas Subuh · Riwayat Muslim (dari Abdullah bin Mas\'ud r.a.)',
+      arab:'أَصْبَحْنَا وَأَصْبَحَ الْمُلْكُ لِلَّهِ، وَالْحَمْدُ لِلَّهِ، لَا إِلَٰهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ وَهُوَ عَلَى كُلِّ شَيْءٍ قَدِيرٌ، رَبِّ أَسْأَلُكَ خَيْرَ مَا فِي هَذَا الْيَوْمِ وَخَيْرَ مَا بَعْدَهُ، وَأَعُوذُ بِكَ مِنْ شَرِّ مَا فِي هَذَا الْيَوْمِ وَشَرِّ مَا بَعْدَهُ، رَبِّ أَعُوذُ بِكَ مِنَ الْكَسَلِ وَسُوءِ الْكِبَرِ، رَبِّ أَعُوذُ بِكَ مِنْ عَذَابٍ فِي النَّارِ وَعَذَابٍ فِي الْقَبْرِ',
+      jawi:'أصبحنا وأصبح الملك لله، والحمد لله، لا إله إلا الله وحده لا شريك له، له الملك وله الحمد وهو على كل شيء قدير، رب أسألك خير ما في هذا اليوم وخير ما بعده، وأعوذ بك من شر ما في هذا اليوم وشر ما بعده، رب أعوذ بك من الكسل وسوء الكبر، رب أعوذ بك من عذاب في النار وعذاب في القبر',
+      rumi:"Asbahnaa wa asbahal-mulku lillaah, walhamdu lillaah, laa ilaaha illallaahu wahdahu laa syariika lah, lahul-mulku wa lahul-hamdu wa huwa 'alaa kulli syai-in qadiir. Rabbi as-aluka khoiro maa fii haadzal-yaum wa khoiro maa ba'dah, wa a'uudzu bika min syarri maa fii haadzal-yaum wa syarri maa ba'dah. Rabbi a'uudzu bika minal-kasali wa suu-il-kibar. Rabbi a'uudzu bika min 'adzaabin fin-naari wa 'adzaabin fil-qabr.",
+      terjemahan:'Kami telah memasuki waktu pagi, dan kerajaan hanya milik Allah, segala puji bagi Allah. Tiada Tuhan melainkan Allah Yang Maha Esa, tiada sekutu bagi-Nya. Bagi-Nya kerajaan dan segala puji, dan Dia Maha Berkuasa atas tiap-tiap sesuatu. Wahai Tuhanku, aku memohon kepada-Mu kebaikan hari ini dan kebaikan selepasnya, dan aku berlindung kepada-Mu daripada kejahatan hari ini dan kejahatan selepasnya. Wahai Tuhanku, aku berlindung kepada-Mu daripada sifat malas dan keburukan hari tua. Wahai Tuhanku, aku berlindung kepada-Mu daripada azab neraka dan azab kubur.' },
+    { id:'zikir-petang-amsaina', title:'Zikir Petang (Amsainaa)', sub:'Dibaca selepas Asar/Maghrib · Riwayat Muslim (dari Abdullah bin Mas\'ud r.a.)',
+      arab:'أَمْسَيْنَا وَأَمْسَى الْمُلْكُ لِلَّهِ، وَالْحَمْدُ لِلَّهِ، لَا إِلَٰهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ وَهُوَ عَلَى كُلِّ شَيْءٍ قَدِيرٌ، رَبِّ أَسْأَلُكَ خَيْرَ مَا فِي هَذِهِ اللَّيْلَةِ وَخَيْرَ مَا بَعْدَهَا، وَأَعُوذُ بِكَ مِنْ شَرِّ مَا فِي هَذِهِ اللَّيْلَةِ وَشَرِّ مَا بَعْدَهَا، رَبِّ أَعُوذُ بِكَ مِنَ الْكَسَلِ وَسُوءِ الْكِبَرِ، رَبِّ أَعُوذُ بِكَ مِنْ عَذَابٍ فِي النَّارِ وَعَذَابٍ فِي الْقَبْرِ',
+      jawi:'أمسينا وأمسى الملك لله، والحمد لله، لا إله إلا الله وحده لا شريك له، له الملك وله الحمد وهو على كل شيء قدير، رب أسألك خير ما في هذه الليلة وخير ما بعدها، وأعوذ بك من شر ما في هذه الليلة وشر ما بعدها، رب أعوذ بك من الكسل وسوء الكبر، رب أعوذ بك من عذاب في النار وعذاب في القبر',
+      rumi:"Amsainaa wa amsal-mulku lillaah, walhamdu lillaah, laa ilaaha illallaahu wahdahu laa syariika lah, lahul-mulku wa lahul-hamdu wa huwa 'alaa kulli syai-in qadiir. Rabbi as-aluka khoiro maa fii haadzihil-lailati wa khoiro maa ba'dahaa, wa a'uudzu bika min syarri maa fii haadzihil-lailati wa syarri maa ba'dahaa. Rabbi a'uudzu bika minal-kasali wa suu-il-kibar. Rabbi a'uudzu bika min 'adzaabin fin-naari wa 'adzaabin fil-qabr.",
+      terjemahan:'Kami telah memasuki waktu petang, dan kerajaan hanya milik Allah, segala puji bagi Allah. Tiada Tuhan melainkan Allah Yang Maha Esa, tiada sekutu bagi-Nya. Bagi-Nya kerajaan dan segala puji, dan Dia Maha Berkuasa atas tiap-tiap sesuatu. Wahai Tuhanku, aku memohon kepada-Mu kebaikan malam ini dan kebaikan selepasnya, dan aku berlindung kepada-Mu daripada kejahatan malam ini dan kejahatan selepasnya. Wahai Tuhanku, aku berlindung kepada-Mu daripada sifat malas dan keburukan hari tua. Wahai Tuhanku, aku berlindung kepada-Mu daripada azab neraka dan azab kubur.' },
+    { id:'zikir-sebelum-tidur', title:'Zikir Sebelum Tidur', sub:'Dibaca ketika hendak baring tidur · Riwayat Bukhari (dari Huzaifah r.a.)',
+      arab:'بِاسْمِكَ اللَّهُمَّ أَمُوتُ وَأَحْيَا',
+      jawi:'باسمك اللهمّ أموت وأحيا',
+      rumi:'Bismika Allahumma amuutu wa ahyaa.',
+      terjemahan:'Dengan nama-Mu, Ya Allah, aku mati dan aku hidup.' },
     { id:'doa-iftitah', title:'Doa Iftitah', sub:'Dibaca pada rakaat pertama solat · Sumber: e-Solat JAKIM',
       arab:'اَللهُ أَكْبَرُ كَبِيرًا، وَالْحَمْدُ لِلَّهِ كَثِيرًا، وَسُبْحَانَ اللَّهِ بُكْرَةً وَأَصِيلًا، وَجَّهْتُ وَجْهِيَ لِلَّذِي فَطَرَ السَّمَاوَاتِ وَالْأَرْضَ حَنِيفًا مُسْلِمًا وَمَا أَنَا مِنَ الْمُشْرِكِينَ، إِنَّ صَلَاتِي وَنُسُكِي وَمَحْيَايَ وَمَمَاتِي لِلَّهِ رَبِّ الْعَالَمِينَ، لَا شَرِيكَ لَهُ وَبِذَلِكَ أُمِرْتُ وَأَنَا مِنَ الْمُسْلِمِينَ',
       jawi:'الله أكبر كبيرا، والحمد لله كثيرا، وسبحان الله بكرة وأصيلا، وجهت وجهي للذي فطر السماوات والأرض حنيفا مسلما وما أنا من المشركين، إن صلاتي ونسكي ومحياي ومماتي لله رب العالمين، لا شريك له وبذلك أمرت وأنا من المسلمين',
@@ -209,6 +409,11 @@
       jawi:'اللهم اهدني فيمن هديت، وعافني فيمن عافيت، وتولني فيمن توليت، وبارك لي فيما أعطيت، وقني شر ما قضيت، فإنك تقضي ولا يقضى عليك، وإنه لا يذل من واليت، ولا يعز من عاديت، تباركت ربنا وتعاليت، فلك الحمد على ما قضيت، وأستغفرك وأتوب إليك، وصلى الله على سيدنا محمد النبي الأمي وعلى آله وصحبه وسلم',
       rumi:"Allahummahdinii fiiman hadait, wa'aafinii fiiman 'aafait, watawallanii fiiman tawallait, wabaarik lii fiimaa a'thoit, waqinii syarromaa qodhoit, fa-innaka taqdhii walaa yuqdhoo 'alaik, wa-innahu laa yadzillu maw waalait, walaa ya'izzu man 'aadait, tabaarokta robbanaa wata'aalait, falakal hamdu 'alaa maa qodhoit, wa-astaghfiruka wa-atuubu ilaik, wasallallaahu 'alaa sayyidinaa Muhammadinin-nabiyyil-ummiyyi wa'alaa aalihii washohbihii wasallam.",
       terjemahan:'Ya Allah, tunjukilah aku sebagaimana orang yang telah Engkau tunjuki. Sejahterakanlah aku sebagaimana orang yang telah Engkau sejahterakan. Peliharalah aku sebagaimana orang yang telah Engkau pelihara. Berkatilah untukku pada apa yang telah Engkau kurniakan. Peliharalah aku daripada kejahatan yang telah Engkau tetapkan. Sesungguhnya Engkaulah yang menetapkan, dan tiada sesiapa dapat menetapkan ke atas-Mu. Sesungguhnya tidak akan hina sesiapa yang Engkau pimpin, dan tidak akan mulia sesiapa yang Engkau musuhi. Maha Suci Engkau wahai Tuhan kami, lagi Maha Tinggi. Maka bagi-Mu segala puji atas apa yang telah Engkau tetapkan. Aku memohon keampunan dan bertaubat kepada-Mu. Semoga Allah mencurahkan rahmat ke atas junjungan kami Nabi Muhammad yang ummi, serta ke atas keluarga dan sahabat baginda.' },
+    { id:'doa-qunut-witir', title:'Doa Qunut Witir', sub:'Dibaca pada rakaat akhir Solat Witir, bermula malam ke-16 Ramadan (separuh akhir Ramadan) · Bacaan sama seperti Qunut Subuh mengikut amalan di Malaysia · Sumber: azhan.co, akuislam.com',
+      arab:'اَللَّهُمَّ اهْدِنِي فِيمَنْ هَدَيْتَ، وَعَافِنِي فِيمَنْ عَافَيْتَ، وَتَوَلَّنِي فِيمَنْ تَوَلَّيْتَ، وَبَارِكْ لِي فِيمَا أَعْطَيْتَ، وَقِنِي شَرَّ مَا قَضَيْتَ، فَإِنَّكَ تَقْضِي وَلَا يُقْضَى عَلَيْكَ، وَإِنَّهُ لَا يَذِلُّ مَنْ وَالَيْتَ، وَلَا يَعِزُّ مَنْ عَادَيْتَ، تَبَارَكْتَ رَبَّنَا وَتَعَالَيْتَ، فَلَكَ الْحَمْدُ عَلَى مَا قَضَيْتَ، وَأَسْتَغْفِرُكَ وَأَتُوبُ إِلَيْكَ، وَصَلَّى اللهُ عَلَى سَيِّدِنَا مُحَمَّدٍ النَّبِيِّ الْأُمِّيِّ وَعَلَى آلِهِ وَصَحْبِهِ وَسَلَّمَ',
+      jawi:'اللهم اهدني فيمن هديت، وعافني فيمن عافيت، وتولني فيمن توليت، وبارك لي فيما أعطيت، وقني شر ما قضيت، فإنك تقضي ولا يقضى عليك، وإنه لا يذل من واليت، ولا يعز من عاديت، تباركت ربنا وتعاليت، فلك الحمد على ما قضيت، وأستغفرك وأتوب إليك، وصلى الله على سيدنا محمد النبي الأمي وعلى آله وصحبه وسلم',
+      rumi:"Allahummahdinii fiiman hadait, wa'aafinii fiiman 'aafait, watawallanii fiiman tawallait, wabaarik lii fiimaa a'thoit, waqinii syarromaa qodhoit, fa-innaka taqdhii walaa yuqdhoo 'alaik, wa-innahu laa yadzillu maw waalait, walaa ya'izzu man 'aadait, tabaarokta robbanaa wata'aalait, falakal hamdu 'alaa maa qodhoit, wa-astaghfiruka wa-atuubu ilaik, wasallallaahu 'alaa sayyidinaa Muhammadinin-nabiyyil-ummiyyi wa'alaa aalihii washohbihii wasallam.",
+      terjemahan:'Ya Allah, tunjukilah aku sebagaimana orang yang telah Engkau tunjuki. Sejahterakanlah aku sebagaimana orang yang telah Engkau sejahterakan. Peliharalah aku sebagaimana orang yang telah Engkau pelihara. Berkatilah untukku pada apa yang telah Engkau kurniakan. Peliharalah aku daripada kejahatan yang telah Engkau tetapkan. Sesungguhnya Engkaulah yang menetapkan, dan tiada sesiapa dapat menetapkan ke atas-Mu. Sesungguhnya tidak akan hina sesiapa yang Engkau pimpin, dan tidak akan mulia sesiapa yang Engkau musuhi. Maha Suci Engkau wahai Tuhan kami, lagi Maha Tinggi. Maka bagi-Mu segala puji atas apa yang telah Engkau tetapkan. Aku memohon keampunan dan bertaubat kepada-Mu. Semoga Allah mencurahkan rahmat ke atas junjungan kami Nabi Muhammad yang ummi, serta ke atas keluarga dan sahabat baginda. (Nota: dalam Mazhab Syafi\'e di Malaysia, bacaan Qunut Witir menggunakan lafaz yang sama seperti Qunut Subuh — sunat dibaca pada 15 malam terakhir Ramadan.)' },
     { id:'doa-mohon-sembuh', title:'Doa Mohon Sembuh', sub:'Dibaca untuk orang yang sakit · Sumber: e-Solat JAKIM',
       arab:'أَسْأَلُ اللَّهَ الْعَظِيمَ رَبَّ الْعَرْشِ الْعَظِيمِ أَنْ يَشْفِيَكَ',
       jawi:'أسأل الله العظيم رب العرش العظيم أن يشفيك',
@@ -297,6 +502,41 @@
       jawi:'سبحان الذي سخر لنا هذا وما كنا له مقرنين وإنا إلى ربنا لمنقلبون',
       rumi:'Subhanal-lazi sakhkhara lana hadza wa ma kunna lahu muqrinin, wa inna ila rabbina lamunqalibun',
       terjemahan:'Maha Suci Tuhan yang telah memudahkan kenderaan ini untuk kami, padahal kami sebelum ini tidak terdaya menguasainya. Dan sesungguhnya kami akan kembali kepada Tuhan kami.' },
+    { id:'doa-selepas-wuduk', title:'Doa Selepas Wuduk', sub:'Dibaca sejurus selesai menyempurnakan wuduk · Riwayat Muslim',
+      arab:'أَشْهَدُ أَنْ لَا إِلَٰهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ، وَأَشْهَدُ أَنَّ مُحَمَّدًا عَبْدُهُ وَرَسُولُهُ، اللَّهُمَّ اجْعَلْنِي مِنَ التَّوَّابِينَ وَاجْعَلْنِي مِنَ الْمُتَطَهِّرِينَ',
+      jawi:'أشهد أن لا إله إلا الله وحده لا شريك له، وأشهد أن محمدا عبده ورسوله، اللهم اجعلني من التوابين واجعلني من المتطهرين',
+      rumi:"Asyhadu alla ilaha illallahu wahdahu la syarikalah, wa asyhadu anna Muhammadan 'abduhu wa rasuluh. Allahummaj-'alnii minat-tawwabiina waj-'alnii minal-mutathahhiriin.",
+      terjemahan:'Aku naik saksi bahawa tiada Tuhan melainkan Allah Yang Maha Esa, tiada sekutu bagi-Nya, dan aku naik saksi bahawa Nabi Muhammad adalah hamba dan Rasul-Nya. Ya Allah, jadikanlah aku daripada kalangan orang-orang yang bertaubat, dan jadikanlah aku daripada kalangan orang-orang yang bersuci. (Riwayat Muslim — dibukakan baginya lapan pintu syurga, boleh masuk dari mana-mana pintu yang dia mahu.)' },
+    { id:'doa-masuk-rumah', title:'Doa Masuk Rumah', sub:'Dibaca sebelum melangkah masuk, kemudian beri salam kepada penghuni rumah · Riwayat Muslim &amp; Abu Daud',
+      arab:'بِسْمِ اللَّهِ وَلَجْنَا، وَبِسْمِ اللَّهِ خَرَجْنَا، وَعَلَى اللَّهِ رَبِّنَا تَوَكَّلْنَا',
+      jawi:'بسم الله ولجنا، وبسم الله خرجنا، وعلى الله ربنا توكلنا',
+      rumi:"Bismillaahi walajnaa, wa bismillaahi kharajnaa, wa 'alallaahi rabbinaa tawakkalnaa.",
+      terjemahan:'Dengan nama Allah kami masuk, dan dengan nama Allah kami keluar, dan kepada Allah Tuhan kami, kami berserah diri. (Apabila menyebut nama Allah ketika masuk, syaitan berkata kepada kawan-kawannya: "Tiada tempat bermalam dan tiada makanan malam bagi kamu di sini." — Riwayat Muslim)' },
+    { id:'doa-musafir', title:'Doa Musafir (Perjalanan Jauh)', sub:'Dibaca sekali semasa memulakan perjalanan jauh · Riwayat Muslim (dari Abdullah bin Umar r.a.)',
+      arab:'اَللهُ أَكْبَرُ، اَللهُ أَكْبَرُ، اَللهُ أَكْبَرُ، سُبْحَانَ الَّذِي سَخَّرَ لَنَا هَذَا وَمَا كُنَّا لَهُ مُقْرِنِينَ وَإِنَّا إِلَى رَبِّنَا لَمُنْقَلِبُونَ، اللَّهُمَّ إِنَّا نَسْأَلُكَ فِي سَفَرِنَا هَذَا الْبِرَّ وَالتَّقْوَى، وَمِنَ الْعَمَلِ مَا تَرْضَى، اللَّهُمَّ هَوِّنْ عَلَيْنَا سَفَرَنَا هَذَا وَاطْوِ عَنَّا بُعْدَهُ، اللَّهُمَّ أَنْتَ الصَّاحِبُ فِي السَّفَرِ وَالْخَلِيفَةُ فِي الْأَهْلِ',
+      jawi:'الله أكبر، الله أكبر، الله أكبر، سبحان الذي سخر لنا هذا وما كنا له مقرنين وإنا إلى ربنا لمنقلبون، اللهم إنا نسألك في سفرنا هذا البر والتقوى، ومن العمل ما ترضى، اللهم هون علينا سفرنا هذا واطو عنا بعده، اللهم أنت الصاحب في السفر والخليفة في الأهل',
+      rumi:"Allahu akbar, Allahu akbar, Allahu akbar. Subhanal-lazi sakhkhara lana haza wa ma kunna lahu muqrinin, wa inna ila rabbina lamunqalibun. Allahumma inna nas-aluka fi safarina hazal-birra wat-taqwa, wa minal-'amali ma tardha. Allahumma hawwin 'alaina safarana haza watwi 'anna bu'dah. Allahumma antas-sahibu fis-safari wal-khalifatu fil-ahl.",
+      terjemahan:'Allah Maha Besar, Allah Maha Besar, Allah Maha Besar. Maha Suci Tuhan yang telah memudahkan kenderaan ini untuk kami, sedangkan kami sebelum ini tidak terdaya menguasainya, dan sesungguhnya kami akan kembali kepada Tuhan kami. Ya Allah, kami memohon kepada-Mu kebaikan dan ketakwaan dalam perjalanan kami ini, dan amalan yang Engkau redai. Ya Allah, permudahkanlah perjalanan kami ini dan dekatkanlah jaraknya bagi kami. Ya Allah, Engkaulah teman dalam perjalanan dan pengganti (penjaga) bagi keluarga yang ditinggalkan.' },
+    { id:'doa-ibu-bapa', title:'Doa Untuk Kedua Ibu Bapa', sub:'Surah Al-Isra, ayat 24 · Diajar Allah kepada anak-anak yang menyayangi ibu bapa',
+      arab:'رَبِّ ارْحَمْهُمَا كَمَا رَبَّيَانِي صَغِيرًا',
+      jawi:'رب ارحمهما كما ربياني صغيرا',
+      rumi:"Rabbir-hamhumaa kamaa rabbayaanii saghiiraa.",
+      terjemahan:'Wahai Tuhanku, kasihanilah mereka berdua sebagaimana mereka telah mendidik dan mengasuhku semasa kecil. (Surah Al-Isra, ayat 24 — dibaca selepas berdoa memohon rahmat serta merendah diri kepada kedua ibu bapa.)' },
+    { id:'doa-nabi-yunus', title:'Doa Nabi Yunus AS', sub:'Surah Al-Anbiya, ayat 87 · Dibaca ketika dalam kesempitan atau kesusahan',
+      arab:'لَا إِلَٰهَ إِلَّا أَنْتَ سُبْحَانَكَ إِنِّي كُنْتُ مِنَ الظَّالِمِينَ',
+      jawi:'لا إله إلا أنت سبحانك إني كنت من الظالمين',
+      rumi:"Laa ilaaha illaa Anta, Subhaanaka, innii kuntu minaz-zaalimiin.",
+      terjemahan:'Tiada Tuhan melainkan Engkau, Maha Suci Engkau; sesungguhnya aku termasuk dalam kalangan orang-orang yang menzalimi diri sendiri. (Surah Al-Anbiya, ayat 87 — doa Nabi Yunus AS ketika berada di dalam perut ikan paus; sering diamalkan ketika menghadapi kesusahan atau kesempitan hidup.)' },
+    { id:'doa-nabi-musa', title:'Doa Nabi Musa AS (Kelapangan Dada)', sub:'Surah Taha, ayat 25-28 · Memohon kelapangan dada &amp; kelancaran bicara',
+      arab:'رَبِّ اشْرَحْ لِي صَدْرِي، وَيَسِّرْ لِي أَمْرِي، وَاحْلُلْ عُقْدَةً مِنْ لِسَانِي، يَفْقَهُوا قَوْلِي',
+      jawi:'رب اشرح لي صدري، ويسر لي أمري، واحلل عقدة من لساني، يفقهوا قولي',
+      rumi:"Rabbisyrah lii sadrii, wa yassir lii amrii, wahlul 'uqdatam-mil-lisaanii, yafqahuu qaulii.",
+      terjemahan:'Wahai Tuhanku, lapangkanlah bagiku dadaku, dan mudahkanlah bagiku tugasku, dan lepaskanlah simpulan (kekakuan) dari lidahku, supaya mereka memahami perkataanku. (Surah Taha, ayat 25-28 — doa Nabi Musa AS memohon kekuatan &amp; kelancaran menyampaikan risalah; sering diamalkan sebelum ucapan, temu duga, atau urusan penting.)' },
+    { id:'selawat-ibrahimiyah', title:'Selawat Ibrahimiyah', sub:'Dibaca dalam tasyahud akhir solat &amp; digalakkan diamalkan bila-bila masa · Riwayat Bukhari &amp; Muslim',
+      arab:'اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا صَلَّيْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ، اللَّهُمَّ بَارِكْ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا بَارَكْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ',
+      jawi:'اللهم صل على محمد وعلى آل محمد، كما صليت على إبراهيم وعلى آل إبراهيم، إنك حميد مجيد، اللهم بارك على محمد وعلى آل محمد، كما باركت على إبراهيم وعلى آل إبراهيم، إنك حميد مجيد',
+      rumi:"Allahumma solli 'ala Muhammad, wa 'ala aali Muhammad, kama sollaita 'ala Ibrahim, wa 'ala aali Ibrahim, innaka Hamiidum-Majiid. Allahumma baarik 'ala Muhammad, wa 'ala aali Muhammad, kama baarakta 'ala Ibrahim, wa 'ala aali Ibrahim, innaka Hamiidum-Majiid.",
+      terjemahan:'Ya Allah, limpahkanlah rahmat ke atas junjungan kami Nabi Muhammad dan ke atas keluarga Nabi Muhammad, sebagaimana Engkau limpahkan rahmat ke atas Nabi Ibrahim dan ke atas keluarga Nabi Ibrahim; sesungguhnya Engkau Maha Terpuji lagi Maha Mulia. Ya Allah, berkatilah junjungan kami Nabi Muhammad dan ke atas keluarga Nabi Muhammad, sebagaimana Engkau berkati Nabi Ibrahim dan ke atas keluarga Nabi Ibrahim; sesungguhnya Engkau Maha Terpuji lagi Maha Mulia. (Riwayat Bukhari &amp; Muslim — jawapan Nabi SAW ketika ditanya sahabat bagaimana cara berselawat ke atas baginda.)' },
   ];
 
 const YASIN_AYAT = [
@@ -427,6 +667,56 @@ const YASIN_AYAT = [
       jawi:'بسم الله الرحمن الرحيم، قل أعوذ برب الناس، ملك الناس، إله الناس، من شر الوسواس الخناس، الذي يوسوس في صدور الناس، من الجنة والناس',
       rumi:"Bismillahir-rahmanir-rahim. Qul a'uzu birabbin-nas. Malikin-nas. Ilahin-nas. Min syarril-waswasil-khannas. Allazi yuwaswisu fi sudurin-nas. Minal-jinnati wan-nas.",
       terjemahan:'Dengan nama Allah Yang Maha Pemurah lagi Maha Mengasihani. Katakanlah: "Aku berlindung kepada Tuhan sekalian manusia. Raja sekalian manusia. Tuhan sekalian manusia. Dari kejahatan (bisikan) syaitan yang tersembunyi. Yang membisikkan (kejahatan) ke dalam dada manusia. Daripada golongan jin dan manusia."' },
+    { id:'al-asr', title:'Al-Asr', sub:'Surah ke-103 · 3 ayat · Terjemahan rasmi JAKIM (Tafsir Pimpinan ar-Rahman)',
+      arab:'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ۝ وَالْعَصْرِ ۝ إِنَّ الْإِنْسَانَ لَفِي خُسْرٍ ۝ إِلَّا الَّذِينَ آمَنُوا وَعَمِلُوا الصَّالِحَاتِ وَتَوَاصَوْا بِالْحَقِّ وَتَوَاصَوْا بِالصَّبْرِ',
+      jawi:'بسم الله الرحمن الرحيم، والعصر، إن الإنسان لفي خسر، إلا الذين آمنوا وعملوا الصالحات وتواصوا بالحق وتواصوا بالصبر',
+      rumi:"Bismillahir-rahmanir-rahim. Wal-'asr. Innal-insana lafi khusr. Illal-lazina amanu wa 'amilus-solihati wa tawasaw bil-haqqi wa tawasaw bis-sabr.",
+      terjemahan:'Dengan nama Allah Yang Maha Pemurah lagi Maha Mengasihani. Demi masa! Sesungguhnya manusia itu dalam kerugian. Kecuali orang-orang yang beriman dan beramal soleh, dan mereka pula berpesan-pesan dengan kebenaran serta berpesan-pesan dengan kesabaran.' },
+    { id:'al-kafirun', title:'Al-Kafirun', sub:'Surah ke-109 · 6 ayat · Terjemahan rasmi JAKIM (Tafsir Pimpinan ar-Rahman)',
+      arab:'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ۝ قُلْ يَا أَيُّهَا الْكَافِرُونَ ۝ لَا أَعْبُدُ مَا تَعْبُدُونَ ۝ وَلَا أَنْتُمْ عَابِدُونَ مَا أَعْبُدُ ۝ وَلَا أَنَا عَابِدٌ مَا عَبَدْتُمْ ۝ وَلَا أَنْتُمْ عَابِدُونَ مَا أَعْبُدُ ۝ لَكُمْ دِينُكُمْ وَلِيَ دِينِ',
+      jawi:'بسم الله الرحمن الرحيم، قل يا أيها الكافرون، لا أعبد ما تعبدون، ولا أنتم عابدون ما أعبد، ولا أنا عابد ما عبدتم، ولا أنتم عابدون ما أعبد، لكم دينكم ولي دين',
+      rumi:"Bismillahir-rahmanir-rahim. Qul ya ayyuhal-kafirun. La a'budu ma ta'budun. Wa la antum 'abiduna ma a'bud. Wa la ana 'abidum ma 'abattum. Wa la antum 'abiduna ma a'bud. Lakum dinukum wa liya din.",
+      terjemahan:'Dengan nama Allah Yang Maha Pemurah lagi Maha Mengasihani. Katakanlah (wahai Muhammad): "Hai orang-orang kafir! Aku tidak akan menyembah apa yang kamu sembah. Dan kamu tidak mahu menyembah (Allah) yang aku sembah. Dan aku tidak akan beribadat secara kamu beribadat. Dan kamu pula tidak mahu beribadat secara aku beribadat. Bagi kamu agama kamu, dan bagiku agamaku."' },
+    { id:'quraisy', title:'Quraisy', sub:'Surah ke-106 · 4 ayat · Terjemahan rasmi JAKIM (Tafsir Pimpinan ar-Rahman)',
+      arab:'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ۝ لِإِيلَافِ قُرَيْشٍ ۝ إِيلَافِهِمْ رِحْلَةَ الشِّتَاءِ وَالصَّيْفِ ۝ فَلْيَعْبُدُوا رَبَّ هَٰذَا الْبَيْتِ ۝ الَّذِي أَطْعَمَهُمْ مِنْ جُوعٍ وَآمَنَهُمْ مِنْ خَوْفٍ',
+      jawi:'بسم الله الرحمن الرحيم، لإيلاف قريش، إيلافهم رحلة الشتاء والصيف، فليعبدوا رب هذا البيت، الذي أطعمهم من جوع وآمنهم من خوف',
+      rumi:"Bismillahir-rahmanir-rahim. Li-ilafi Quraisy. Ilafihim rihlatasy-syitaa-i was-saif. Falya'budu rabba hazal-bait. Allazi at'amahum min ju'inw-wa amanahum min khauf.",
+      terjemahan:'Dengan nama Allah Yang Maha Pemurah lagi Maha Mengasihani. Kerana kebiasaan aman tenteram kaum Quraisy (penduduk Makkah). (Iaitu) kebiasaan aman tenteram perjalanan mereka (menjalankan perniagaan) pada musim sejuk (ke negeri Yaman), dan pada musim panas (ke negeri Syam). Maka hendaklah mereka menyembah Tuhan yang menguasai rumah (Kaabah) ini. Tuhan yang memberi mereka penghidupan: menyelamatkan mereka dari kelaparan, dan mengamankan mereka dari ketakutan.' },
+    { id:'al-maun', title:"Al-Ma'un", sub:'Surah ke-107 · 7 ayat · Terjemahan rasmi JAKIM (Tafsir Pimpinan ar-Rahman)',
+      arab:'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ۝ أَرَأَيْتَ الَّذِي يُكَذِّبُ بِالدِّينِ ۝ فَذَٰلِكَ الَّذِي يَدُعُّ الْيَتِيمَ ۝ وَلَا يَحُضُّ عَلَىٰ طَعَامِ الْمِسْكِينِ ۝ فَوَيْلٌ لِلْمُصَلِّينَ ۝ الَّذِينَ هُمْ عَنْ صَلَاتِهِمْ سَاهُونَ ۝ الَّذِينَ هُمْ يُرَاءُونَ ۝ وَيَمْنَعُونَ الْمَاعُونَ',
+      jawi:'بسم الله الرحمن الرحيم، أرأيت الذي يكذب بالدين، فذلك الذي يدع اليتيم، ولا يحض على طعام المسكين، فويل للمصلين، الذين هم عن صلاتهم ساهون، الذين هم يراءون، ويمنعون الماعون',
+      rumi:"Bismillahir-rahmanir-rahim. A-ra-aital-lazi yukazzibu bid-din. Fazalikal-lazi yadu'ul-yatim. Wa la yahuddu 'ala to'amil-miskin. Fawailul-lil-musollin. Allazina hum 'an solatihim sahun. Allazina hum yura-un. Wa yamna'unal-ma'un.",
+      terjemahan:'Dengan nama Allah Yang Maha Pemurah lagi Maha Mengasihani. Tahukah engkau (wahai Muhammad) akan orang yang mendustakan agama (yang meliputi hari pembalasan)? Maka itulah orang yang menolak dan mengherdik anak yatim (yang meminta pertolongannya) dengan kasar. Dan tidak menggalakkan (dirinya atau orang lain) untuk memberi makanan yang berhak diterima oleh orang miskin. Maka kecelakaan besar bagi orang-orang yang sembahyang. (Iaitu) orang-orang yang lalai daripada sembahyangnya. (Juga) orang-orang yang berbuat riak (menunjuk-nunjuk). Dan mereka pula enggan (memberi) sebarang pertolongan (bantuan).' },
+    { id:'al-lahab', title:'Al-Lahab (Al-Masad)', sub:'Surah ke-111 · 5 ayat · Terjemahan rasmi JAKIM (Tafsir Pimpinan ar-Rahman)',
+      arab:'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ۝ تَبَّتْ يَدَا أَبِي لَهَبٍ وَتَبَّ ۝ مَا أَغْنَىٰ عَنْهُ مَالُهُ وَمَا كَسَبَ ۝ سَيَصْلَىٰ نَارًا ذَاتَ لَهَبٍ ۝ وَامْرَأَتُهُ حَمَّالَةَ الْحَطَبِ ۝ فِي جِيدِهَا حَبْلٌ مِنْ مَسَدٍ',
+      jawi:'بسم الله الرحمن الرحيم، تبت يدا أبي لهب وتب، ما أغنى عنه ماله وما كسب، سيصلى نارا ذات لهب، وامرأته حمالة الحطب، في جيدها حبل من مسد',
+      rumi:"Bismillahir-rahmanir-rahim. Tabbat yada abi lahabinw-wa tab. Ma aghna 'anhu maluhu wa ma kasab. Sayasla naran zata lahab. Wamra-atuhu hammalatal-hatab. Fi jidiha hablum mim masad.",
+      terjemahan:'Dengan nama Allah Yang Maha Pemurah lagi Maha Mengasihani. Binasalah kedua-dua tangan Abu Lahab, dan binasalah ia bersama! Hartanya dan segala yang diusahakannya, tidak dapat menolongnya. Ia akan menderita bakaran api neraka yang marak menjulang. Dan juga isterinya, seorang perempuan pemunggah kayu api (yang menyebarkan fitnah). Di lehernya sejenis tali, dari tali-tali yang dipintal.' },
+    { id:'al-qadr', title:'Al-Qadr', sub:'Surah ke-97 · 5 ayat · Terjemahan rasmi JAKIM (Tafsir Pimpinan ar-Rahman)',
+      arab:'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ۝ إِنَّا أَنْزَلْنَاهُ فِي لَيْلَةِ الْقَدْرِ ۝ وَمَا أَدْرَاكَ مَا لَيْلَةُ الْقَدْرِ ۝ لَيْلَةُ الْقَدْرِ خَيْرٌ مِنْ أَلْفِ شَهْرٍ ۝ تَنَزَّلُ الْمَلَائِكَةُ وَالرُّوحُ فِيهَا بِإِذْنِ رَبِّهِمْ مِنْ كُلِّ أَمْرٍ ۝ سَلَامٌ هِيَ حَتَّىٰ مَطْلَعِ الْفَجْرِ',
+      jawi:'بسم الله الرحمن الرحيم، إنا أنزلناه في ليلة القدر، وما أدراك ما ليلة القدر، ليلة القدر خير من ألف شهر، تنزل الملائكة والروح فيها بإذن ربهم من كل أمر، سلام هي حتى مطلع الفجر',
+      rumi:"Bismillahir-rahmanir-rahim. Inna anzalnahu fi lailatil-qadr. Wa ma adraka ma lailatul-qadr. Lailatul-qadri khairum-min alfi syahr. Tanazzalul-mala-ikatu war-ruhu fiha bi-izni rabbihim min kulli amr. Salamun hiya hatta matla'il-fajr.",
+      terjemahan:'Dengan nama Allah Yang Maha Pemurah lagi Maha Mengasihani. Sesungguhnya Kami telah menurunkan (Al-Quran) ini pada Malam Lailatul-Qadar. Dan apa jalannya engkau dapat mengetahui apa dia kebesaran Malam Lailatul-Qadar itu? Malam Lailatul-Qadar lebih baik daripada seribu bulan. Pada malam itu, turun malaikat dan Jibril dengan izin Tuhan mereka, kerana membawa segala perkara (yang ditakdirkan berlakunya pada tahun yang berikut). Sejahteralah malam (yang berkat) itu hingga terbit fajar!' },
+    { id:'ad-duha', title:'Ad-Duha', sub:'Surah ke-93 · 11 ayat · Terjemahan rasmi JAKIM (Tafsir Pimpinan ar-Rahman)',
+      arab:'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ۝ وَالضُّحَىٰ ۝ وَاللَّيْلِ إِذَا سَجَىٰ ۝ مَا وَدَّعَكَ رَبُّكَ وَمَا قَلَىٰ ۝ وَلَلْآخِرَةُ خَيْرٌ لَكَ مِنَ الْأُولَىٰ ۝ وَلَسَوْفَ يُعْطِيكَ رَبُّكَ فَتَرْضَىٰ ۝ أَلَمْ يَجِدْكَ يَتِيمًا فَآوَىٰ ۝ وَوَجَدَكَ ضَالًّا فَهَدَىٰ ۝ وَوَجَدَكَ عَائِلًا فَأَغْنَىٰ ۝ فَأَمَّا الْيَتِيمَ فَلَا تَقْهَرْ ۝ وَأَمَّا السَّائِلَ فَلَا تَنْهَرْ ۝ وَأَمَّا بِنِعْمَةِ رَبِّكَ فَحَدِّثْ',
+      jawi:'بسم الله الرحمن الرحيم، والضحى، والليل إذا سجى، ما ودعك ربك وما قلى، وللآخرة خير لك من الأولى، ولسوف يعطيك ربك فترضى، ألم يجدك يتيما فآوى، ووجدك ضالا فهدى، ووجدك عائلا فأغنى، فأما اليتيم فلا تقهر، وأما السائل فلا تنهر، وأما بنعمة ربك فحدث',
+      rumi:"Bismillahir-rahmanir-rahim. Wad-dhuha. Wal-laili iza saja. Ma wadda'aka rabbuka wa ma qala. Wa lal-akhiratu khairul-laka minal-ula. Wa lasaufa yu'tika rabbuka fatardha. Alam yajidka yatiman fa-awa. Wa wajadaka dhallan fahada. Wa wajadaka 'a-ilan fa-aghna. Fa-ammal-yatima fala taqhar. Wa ammas-sa-ila fala tanhar. Wa amma bini'mati rabbika fahaddith.",
+      terjemahan:'Dengan nama Allah Yang Maha Pemurah lagi Maha Mengasihani. Demi waktu dhuha (waktu matahari naik sepenggalah). Dan malam apabila ia sunyi-sepi. Tuhanmu (wahai Muhammad) tidak meninggalkanmu, dan Ia tidak benci (kepadamu). Dan sesungguhnya kesudahan keadaanmu adalah lebih baik bagimu daripada permulaannya. Dan sesungguhnya Tuhanmu akan memberikanmu (kejayaan dan kebahagiaan) sehingga engkau reda-berpuas hati. Bukankah Dia mendapati engkau yatim piatu, lalu Ia memberikan perlindungan? Dan didapati-Nya engkau mencari-cari (jalan yang benar), lalu Ia memberikan hidayah petunjuk? Dan didapati-Nya engkau miskin, lalu Ia memberikan kekayaan? Oleh itu, adapun anak yatim maka janganlah engkau berlaku kasar terhadapnya. Adapun orang yang meminta-minta maka janganlah engkau menengking (menghalaunya). Adapun nikmat Tuhanmu maka hendaklah engkau menyebutnya (sebagai bersyukur).' },
+    { id:'at-tin', title:'At-Tin', sub:'Surah ke-95 · 8 ayat · Terjemahan rasmi JAKIM (Tafsir Pimpinan ar-Rahman)',
+      arab:'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ۝ وَالتِّينِ وَالزَّيْتُونِ ۝ وَطُورِ سِينِينَ ۝ وَهَٰذَا الْبَلَدِ الْأَمِينِ ۝ لَقَدْ خَلَقْنَا الْإِنْسَانَ فِي أَحْسَنِ تَقْوِيمٍ ۝ ثُمَّ رَدَدْنَاهُ أَسْفَلَ سَافِلِينَ ۝ إِلَّا الَّذِينَ آمَنُوا وَعَمِلُوا الصَّالِحَاتِ فَلَهُمْ أَجْرٌ غَيْرُ مَمْنُونٍ ۝ فَمَا يُكَذِّبُكَ بَعْدُ بِالدِّينِ ۝ أَلَيْسَ اللَّهُ بِأَحْكَمِ الْحَاكِمِينَ',
+      jawi:'بسم الله الرحمن الرحيم، والتين والزيتون، وطور سينين، وهذا البلد الأمين، لقد خلقنا الإنسان في أحسن تقويم، ثم رددناه أسفل سافلين، إلا الذين آمنوا وعملوا الصالحات فلهم أجر غير ممنون، فما يكذبك بعد بالدين، أليس الله بأحكم الحاكمين',
+      rumi:"Bismillahir-rahmanir-rahim. Wat-tini waz-zaitun. Wa turi sinin. Wa hazal-baladil-amin. Laqad khalaqnal-insana fi ahsani taqwim. Summa radadnahu asfala safilin. Illal-lazina amanu wa 'amilus-solihati falahum ajrun ghairu mamnun. Fama yukazzibuka ba'du bid-din. Alaisallahu bi-ahkamil-hakimin.",
+      terjemahan:'Dengan nama Allah Yang Maha Pemurah lagi Maha Mengasihani. Demi buah Tin dan Zaitun. Dan Bukit Tursina (tempat Nabi Musa bermunajat). Dan negeri Makkah ini yang aman. Sesungguhnya Kami telah menciptakan manusia dalam bentuk yang sebaik-baiknya (dan selengkap-lengkapnya). Kemudian Kami kembalikan dia ke serendah-rendah peringkat yang hina. Kecuali orang-orang yang beriman dan beramal soleh, maka mereka akan beroleh pahala yang tidak putus-putus. Maka apakah yang menyebabkan engkau (wahai manusia) mendustakan (kepastian) hukuman balasan agama selepas itu? Bukankah Allah hakim yang seadil-adilnya?' },
+    { id:'al-fil', title:'Al-Fil', sub:'Surah ke-105 · 5 ayat · Terjemahan rasmi JAKIM (Tafsir Pimpinan ar-Rahman)',
+      arab:'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ۝ أَلَمْ تَرَ كَيْفَ فَعَلَ رَبُّكَ بِأَصْحَابِ الْفِيلِ ۝ أَلَمْ يَجْعَلْ كَيْدَهُمْ فِي تَضْلِيلٍ ۝ وَأَرْسَلَ عَلَيْهِمْ طَيْرًا أَبَابِيلَ ۝ تَرْمِيهِمْ بِحِجَارَةٍ مِنْ سِجِّيلٍ ۝ فَجَعَلَهُمْ كَعَصْفٍ مَأْكُولٍ',
+      jawi:'بسم الله الرحمن الرحيم، ألم تر كيف فعل ربك بأصحاب الفيل، ألم يجعل كيدهم في تضليل، وأرسل عليهم طيرا أبابيل، ترميهم بحجارة من سجيل، فجعلهم كعصف مأكول',
+      rumi:"Bismillahir-rahmanir-rahim. Alam tara kaifa fa'ala rabbuka bi-as-habil-fil. Alam yaj'al kaidahum fi tadhlil. Wa arsala 'alaihim tairan ababil. Tarmihim bihijaratim min sijjil. Faja'alahum ka'asfim ma'kul.",
+      terjemahan:'Dengan nama Allah Yang Maha Pemurah lagi Maha Mengasihani. Tidakkah engkau mengetahui bagaimana Tuhanmu telah melakukan (sesuatu) terhadap angkatan tentera (yang dipimpin oleh pembawa) Gajah, (yang hendak meruntuhkan Kaabah)? Bukankah Tuhanmu telah menjadikan rancangan jahat mereka dalam keadaan yang rugi dan memusnahkan mereka? Dan Ia telah menghantarkan kepada mereka (rombongan) burung berpasuk-pasukan. Yang melontar mereka dengan batu-batu dari sejenis tanah yang dibakar keras. Lalu Ia menjadikan mereka hancur berkecai seperti daun-daun kayu yang dimakan (ulat).' },
+    { id:'al-qariah', title:"Al-Qari'ah", sub:'Surah ke-101 · 11 ayat · Terjemahan rasmi JAKIM (Tafsir Pimpinan ar-Rahman)',
+      arab:'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ۝ الْقَارِعَةُ ۝ مَا الْقَارِعَةُ ۝ وَمَا أَدْرَاكَ مَا الْقَارِعَةُ ۝ يَوْمَ يَكُونُ النَّاسُ كَالْفَرَاشِ الْمَبْثُوثِ ۝ وَتَكُونُ الْجِبَالُ كَالْعِهْنِ الْمَنْفُوشِ ۝ فَأَمَّا مَنْ ثَقُلَتْ مَوَازِينُهُ ۝ فَهُوَ فِي عِيشَةٍ رَاضِيَةٍ ۝ وَأَمَّا مَنْ خَفَّتْ مَوَازِينُهُ ۝ فَأُمُّهُ هَاوِيَةٌ ۝ وَمَا أَدْرَاكَ مَا هِيَهْ ۝ نَارٌ حَامِيَةٌ',
+      jawi:'بسم الله الرحمن الرحيم، القارعة، ما القارعة، وما أدراك ما القارعة، يوم يكون الناس كالفراش المبثوث، وتكون الجبال كالعهن المنفوش، فأما من ثقلت موازينه، فهو في عيشة راضية، وأما من خفت موازينه، فأمه هاوية، وما أدراك ما هيه، نار حامية',
+      rumi:"Bismillahir-rahmanir-rahim. Al-qari'ah. Mal-qari'ah. Wa ma adraka mal-qari'ah. Yauma yakunun-nasu kal-farasyil-mabtsuts. Wa takunul-jibalu kal-'ihnil-manfusy. Fa-amma man saqulat mawazinuh. Fahuwa fi 'isyatir-radhiyah. Wa amma man khaffat mawazinuh. Fa-ummuhu hawiyah. Wa ma adraka ma hiyah. Narun hamiyah.",
+      terjemahan:'Dengan nama Allah Yang Maha Pemurah lagi Maha Mengasihani. Hari yang menggemparkan (Kiamat). Apakah dia hari yang menggemparkan itu? Dan apa jalannya engkau dapat mengetahui apa dia hari yang menggemparkan itu? (Iaitu) hari manusia menjadi seperti anai-anai yang bertebaran. Dan gunung-ganang menjadi seperti bulu yang dibusar-busarkan (berterbangan). Maka adapun orang yang berat timbangan amal baiknya. Maka ia berada dalam kehidupan yang senang lenang (memuaskan). Adapun orang yang ringan timbangan amal baiknya. Maka tempat kembalinya ialah "Haawiyah" (neraka). Dan apa jalannya engkau mengetahui apakah dia (Haawiyah) itu? (Ia ialah) api yang panas menjulang-julang.' },
   ];
 
   // ============================================================
@@ -561,6 +851,25 @@ const YASIN_AYAT = [
         'Ditutup dengan Solat Witir (bilangan rakaat ganjil, lazimnya 3 rakaat) sebagai penamat solat malam.',
       ],
       catatan:'Menurut majoriti ulama mazhab Syafie, 20 rakaat (10 salam) lebih afdal — berdasarkan amalan yang dihimpunkan oleh Khalifah Umar al-Khattab r.a. Namun 8 rakaat tetap sah dan mendapat pahala penuh mengikut bilangan yang dilaksanakan; tidak luput pahala tarawih walaupun tidak mencukupi 20 rakaat. (Rujukan: Irsyad Fatwa Edisi Khas Ramadan Siri Ke-219, Pejabat Mufti Wilayah Persekutuan)' },
+
+    { id:'witir', title:'Solat Witir', emoji:'🌘', info:'Sunat Muakkad · Bilangan ganjil (lazimnya 3 rakaat) · Selepas Isyak sehingga sebelum Subuh',
+      niat: { arab:'أُصَلِّي سُنَّةَ الْوِتْرِ رَكْعَتَيْنِ لِلَّهِ تَعَالَى',
+        jawi:'أصلي سنة الوتر ركعتين لله تعالى',
+        rumi:"Usolli sunnatal-witri rak'ataini lillahi ta'ala",
+        terjemahan:'Sahaja aku solat sunat Witir dua rakaat kerana Allah Taala. (Untuk rakaat ganjil tunggal — cara 1 rakaat: "Usolli sunnatal-witri rak\'atan lillahi ta\'ala" — Sahaja aku solat sunat Witir satu rakaat kerana Allah Taala.)' },
+      tatacara:[
+        'Witir bermaksud "ganjil" — solat sunat penutup segala solat malam, dilaksanakan selepas Isyak sehingga sebelum masuk waktu Subuh (selepas Subuh, tidak boleh lagi solat Witir).',
+        'Cara paling lazim di Malaysia: 3 rakaat dengan 2 salam (2 rakaat + 1 rakaat). Boleh juga 1 rakaat sahaja, atau sehingga 11 rakaat mengikut kemampuan — asalkan bilangan ganjil.',
+        '2 rakaat pertama: lafaz niat Witir dua rakaat (di atas), rukun &amp; pergerakan sama seperti solat sunat biasa, kemudian salam.',
+        '1 rakaat terakhir: niat Witir satu rakaat, kemudian salam untuk menutup solat.',
+        'Surah disunatkan (pilihan, bukan wajib): Rakaat 1 — Al-A\'la, Rakaat 2 — Al-Kafirun, Rakaat tunggal (penutup) — Al-Ikhlas, Al-Falaq &amp; An-Nas.',
+        'Pada rakaat terakhir Witir sepanjang separuh akhir Ramadan (bermula malam ke-16), disunatkan membaca Doa Qunut Witir sebelum sujud — rujuk kategori Doa Harian.',
+        'Digalakkan dilakukan selepas Solat Tahajjud atau menutup Solat Tarawih sebagai solat malam yang terakhir.',
+      ],
+      doaSelepas: { arab:'سُبْحَانَ الْمَلِكِ الْقُدُّوسِ، سُبْحَانَ الْمَلِكِ الْقُدُّوسِ، سُبْحَانَ الْمَلِكِ الْقُدُّوسِ رَبِّ الْمَلَائِكَةِ وَالرُّوحِ',
+        rumi:"Subhaanal-Malikil-Quddus, Subhaanal-Malikil-Quddus, Subhaanal-Malikil-Quddus Rabbil-mala-ikati war-ruh.",
+        terjemahan:'Maha Suci Allah, Raja Yang Maha Suci. (Dibaca 3 kali selepas salam Witir; pada bacaan ketiga ditambah "Tuhan sekalian malaikat dan roh (Jibril)" serta dipanjangkan suara, mengikut sebahagian riwayat.)' },
+      catatan:'Rasulullah SAW bersabda: "Akhirilah solat malammu dengan Witir" (Riwayat Bukhari &amp; Muslim). Susunan afdal solat malam: Isyak → (tidur) → Tahajjud → Witir sebagai penutup sebelum Subuh; atau pada bulan Ramadan: Tarawih ditutup terus dengan Witir. (Rujukan: JAKIM — Panduan Solat Tarawih Edisi 2018; Pejabat Mufti Wilayah Persekutuan)' },
   ];
 
   // ============================================================
@@ -841,7 +1150,7 @@ const YASIN_AYAT = [
       left.innerHTML = '<div><button class="back-btn" onclick="goHome()">' + ICONS.back + ' Kembali</button><div class="brand-name" style="font-size:16px;margin-top:6px;">' + cat.emoji + ' ' + cat.label + '</div></div>';
     }
   }
-  function goHome() { currentPage = 'home'; currentSolat = null; openId = null; render(); window.scrollTo(0,0); }
+  function goHome() { currentPage = 'home'; currentSolat = null; openId = null; searchQuery = ''; render(); window.scrollTo(0,0); }
   function goToCategory(key) {
     currentPage = key; currentSolat = null; openId = null;
     if (key === 'waktu' && !waktuData && !waktuLoading) {
@@ -880,8 +1189,12 @@ const YASIN_AYAT = [
 
   function renderItem(item, kind) {
     const isOpen = openId === item.id;
+    const isFav = favorites.has(item.id);
     let html = '<div class="list-item' + (isOpen ? ' open' : '') + '" onclick="toggleItem(\'' + item.id + '\')">';
-    html += '<div class="list-item-top"><div><div class="list-item-title">' + item.title + '</div><div class="list-item-sub">' + item.sub + '</div></div><div class="chev">' + ICONS.chev + '</div></div>';
+    html += '<div class="list-item-top"><div><div class="list-item-title">' + item.title + '</div><div class="list-item-sub">' + item.sub + '</div></div>';
+    html += '<div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">';
+    html += '<button type="button" class="star-btn' + (isFav ? ' active' : '') + '" onclick="toggleFavorite(\'' + item.id + '\', event)" title="Kegemaran">' + (isFav ? '★' : '☆') + '</button>';
+    html += '<div class="chev">' + ICONS.chev + '</div></div></div>';
     if (isOpen) {
       if (item.longForm === 'yasin') {
         html += '<div class="layer-block" style="border-top:none;padding-top:14px;" onclick="event.stopPropagation()">';
@@ -905,6 +1218,14 @@ const YASIN_AYAT = [
 
   function renderHub() {
     let html = '<div class="hub-intro">Pilih kategori untuk lihat bacaan lengkap (Arab, Rumi, Jawi &amp; terjemahan).</div>';
+    html += '<div class="field" style="margin-bottom:16px;"><input type="text" id="searchInput" class="zone-select" placeholder="🔍 Cari doa, surah, azan..." value="' + escapeHtml(searchQuery) + '" oninput="handleSearch(this.value)"></div>';
+    if (searchQuery.trim()) {
+      const results = searchAll(searchQuery);
+      html += '<div class="hub-intro">' + results.length + ' hasil carian untuk "' + escapeHtml(searchQuery) + '"</div>';
+      if (!results.length) html += '<div class="empty-hint">Tiada hasil dijumpai. Cuba kata kunci lain.</div>';
+      else results.forEach(x => { html += renderItem(x.item, x.kind); });
+      return html;
+    }
     html += '<div class="hub-grid">';
     CATEGORIES.forEach(c => {
       html += '<button class="hub-card' + (c.ready ? '' : ' disabled') + '" onclick="goToCategory(\'' + c.key + '\')">';
@@ -982,12 +1303,117 @@ const YASIN_AYAT = [
     return html;
   }
 
+  function renderFavoritesPage() {
+    let html = '<div class="hub-intro">Doa, surah &amp; azan yang anda tandakan sebagai kegemaran, disimpan pada peranti ini sahaja.</div>';
+    const favItems = allSearchableItems().filter(x => favorites.has(x.item.id));
+    if (!favItems.length) {
+      html += '<div class="empty-hint">⭐<br><br>Belum ada kegemaran. Tekan ikon bintang pada mana-mana doa, surah atau azan untuk simpan di sini.</div>';
+    } else {
+      favItems.forEach(x => { html += renderItem(x.item, x.kind); });
+    }
+    return html;
+  }
+
+  function renderTasbihPage() {
+    const roundCount = tasbihCount % tasbihTarget;
+    const rounds = Math.floor(tasbihCount / tasbihTarget);
+    let html = '<div class="hub-intro">Kiraan zikir digital — sentuh bulatan untuk kira, disimpan automatik pada peranti ini.</div>';
+    html += '<div style="text-align:center; padding:6px 0 22px;">';
+    html += '<button type="button" onclick="tasbihTap()" style="width:190px;height:190px;border-radius:50%;background:var(--bg);box-shadow:var(--sh-out);border:none;cursor:pointer;display:inline-flex;flex-direction:column;align-items:center;justify-content:center;">';
+    html += '<div style="font-family:\'Sora\',sans-serif;font-weight:800;font-size:46px;color:var(--gold);">' + roundCount + '</div>';
+    html += '<div style="font-size:11px;color:var(--muted);margin-top:4px;">daripada ' + tasbihTarget + '</div>';
+    html += '</button>';
+    html += '<div style="margin-top:16px;font-size:12px;color:var(--muted-2);">Pusingan penuh: ' + rounds + ' &middot; Jumlah keseluruhan: ' + tasbihCount + '</div>';
+    html += '</div>';
+    html += '<div class="hub-intro" style="margin-bottom:8px;">Sasaran</div>';
+    html += '<div style="display:flex; gap:8px; margin-bottom:16px;">';
+    [33, 100, 1000].forEach(n => {
+      html += '<button type="button" class="mode-btn' + (tasbihTarget === n ? ' active' : '') + '" style="flex:1;" onclick="setTasbihTarget(' + n + ')">' + n + '</button>';
+    });
+    html += '</div>';
+    html += '<button type="button" class="cta-btn-ghost" onclick="tasbihReset()">↺ Set Semula Kiraan</button>';
+    return html;
+  }
+
+  function renderKiblatPage() {
+    let html = '<div class="hub-intro">Arah kiblat dikira daripada lokasi GPS anda terus ke Kaabah, Makkah. Ketepatan bergantung pada GPS &amp; kompas peranti anda.</div>';
+    if (kiblatBearing === null) {
+      html += '<div class="empty-hint">🧭<br><br>Tekan butang di bawah untuk kesan lokasi anda.</div>';
+      html += '<button type="button" class="cta-btn-ghost" onclick="locateKiblat()">' + (kiblatLoading ? 'Mengesan lokasi…' : '📍 Kesan Lokasi Saya') + '</button>';
+      if (kiblatError) html += '<div class="disclaimer" style="margin-top:14px;"><b>Ralat:</b> ' + escapeHtml(kiblatError) + '</div>';
+      return html;
+    }
+    html += '<div style="text-align:center; padding:6px 0;">';
+    html += '<div id="compassRose" style="width:220px;height:220px;margin:0 auto;border-radius:50%;background:var(--bg);box-shadow:var(--sh-out);position:relative;transition:transform 0.15s ease-out;">';
+    html += '<div style="position:absolute; top:12px; left:50%; transform:translateX(-50%); font-size:12px; font-weight:700; color:var(--muted-2); font-family:\'IBM Plex Mono\',monospace;">U</div>';
+    html += '<div style="position:absolute; bottom:12px; left:50%; transform:translateX(-50%); font-size:12px; font-weight:700; color:var(--muted-2); font-family:\'IBM Plex Mono\',monospace;">S</div>';
+    html += '<div id="qiblaNeedle" style="position:absolute; top:50%; left:50%; width:4px; height:88px; background:var(--grad); transform-origin:bottom center; transform:translate(-50%,-100%) rotate(' + kiblatBearing + 'deg); border-radius:4px;"></div>';
+    html += '<div style="position:absolute; top:50%; left:50%; width:12px; height:12px; margin:-6px; border-radius:50%; background:var(--gold);"></div>';
+    html += '</div>';
+    html += '<div style="margin-top:18px; font-family:\'Sora\',sans-serif; font-weight:800; font-size:28px; color:var(--gold);">' + kiblatBearing.toFixed(0) + '&deg;</div>';
+    html += '<div style="font-size:12px; color:var(--muted); margin-top:2px;">dari Utara sebenar (True North)</div>';
+    html += '</div>';
+    if (!kiblatOrientationActive) {
+      html += '<button type="button" class="cta-btn-ghost" style="margin-top:18px;" onclick="enableCompass()">🧭 Aktifkan Kompas Automatik</button>';
+      html += '<div class="disclaimer" style="margin-top:12px;">Tanpa kompas automatik: guna aplikasi kompas biasa pada peranti anda untuk cari arah Utara, kemudian pusing sebanyak <b>' + kiblatBearing.toFixed(0) + '&deg;</b> ikut arah jam daripada Utara untuk menghadap kiblat.</div>';
+    } else {
+      html += '<div class="disclaimer" style="margin-top:18px;">Kompas automatik aktif — pegang peranti rata (mendatar) dan pusingkan badan anda sehingga jarum keemasan menghala ke atas skrin; itulah arah kiblat.</div>';
+    }
+    if (kiblatError) html += '<div class="disclaimer" style="margin-top:12px;"><b>Nota:</b> ' + escapeHtml(kiblatError) + '</div>';
+    html += '<button type="button" class="cta-btn-ghost" style="margin-top:10px;" onclick="locateKiblat()">↻ Kesan Semula Lokasi</button>';
+    return html;
+  }
+
+  function renderChecklistPage() {
+    const day = todayKey();
+    const rec = prayerChecklist[day] || {};
+    const doneCount = PRAYER_KEYS.filter(p => rec[p.key]).length;
+    const streak = computeStreak();
+    let html = '<div class="hub-intro">Tandakan solat fardu yang telah anda tunaikan hari ini. Data disimpan pada peranti ini sahaja &mdash; reset automatik setiap hari baharu.</div>';
+    html += '<div class="next-prayer-card" style="text-align:center; margin-bottom:16px;">';
+    html += '<div class="next-prayer-label">Hari Ini</div>';
+    html += '<div class="next-prayer-name">' + doneCount + ' / 5 Solat</div>';
+    html += '<div class="next-prayer-countdown">🔥 ' + streak + ' hari berturut-turut lengkap 5 waktu</div>';
+    html += '</div>';
+    PRAYER_KEYS.forEach(p => {
+      const checked = !!rec[p.key];
+      html += '<div class="list-item" style="cursor:pointer; display:flex; align-items:center; justify-content:space-between;" onclick="toggleChecklistPrayer(\'' + p.key + '\')">';
+      html += '<div class="list-item-title">' + p.label + '</div>';
+      html += '<div class="checklist-tick' + (checked ? ' checked' : '') + '">' + (checked ? ICONS.check : '') + '</div>';
+      html += '</div>';
+    });
+    return html;
+  }
+
+  function renderZakatPage() {
+    let html = '<div class="disclaimer"><b>Nota penting:</b> Kadar zakat fitrah berbeza mengikut negeri &amp; harga beras semasa; nilai nisab zakat pendapatan turut berubah mengikut harga emas semasa. Sila semak kadar rasmi terkini di laman lembaga zakat negeri anda (contoh: zakat.com.my, lzs.gov.my) sebelum membuat pembayaran. Kalkulator ini hanya alat anggaran.</div>';
+    html += '<div class="list-item" style="cursor:default;">';
+    html += '<div class="list-item-title" style="margin-bottom:12px;">🌾 Zakat Fitrah</div>';
+    html += '<div class="field" style="margin-bottom:10px;"><label class="layer-label" style="display:block;margin-bottom:6px;">Bilangan Jiwa (termasuk diri sendiri)</label><input type="number" id="zfCount" class="zone-select" placeholder="4" oninput="calcZakatFitrah()"></div>';
+    html += '<div class="field" style="margin-bottom:10px;"><label class="layer-label" style="display:block;margin-bottom:6px;">Kadar Seorang (RM) — semak kadar negeri anda</label><input type="number" id="zfRate" class="zone-select" placeholder="Contoh: 7" oninput="calcZakatFitrah()"></div>';
+    html += '<div class="disclaimer" id="zfResult" style="margin-top:6px; margin-bottom:0;">Masukkan bilangan jiwa dan kadar seorang untuk kira jumlah.</div>';
+    html += '</div>';
+    html += '<div class="list-item" style="cursor:default;">';
+    html += '<div class="list-item-title" style="margin-bottom:12px;">💼 Zakat Pendapatan</div>';
+    html += '<div class="field" style="margin-bottom:10px;"><label class="layer-label" style="display:block;margin-bottom:6px;">Pendapatan</label><input type="number" id="ziIncome" class="zone-select" placeholder="Jumlah pendapatan" oninput="calcZakatIncome()"></div>';
+    html += '<div class="field" style="margin-bottom:10px;"><label class="layer-label" style="display:block;margin-bottom:6px;">Tempoh</label><select id="ziPeriod" class="zone-select" onchange="calcZakatIncome()"><option value="bulan">Sebulan</option><option value="tahun">Setahun</option></select></div>';
+    html += '<div class="field" style="margin-bottom:10px;"><label class="layer-label" style="display:block;margin-bottom:6px;">Nisab Semasa (RM setahun) — semak harga emas semasa</label><input type="number" id="ziNisab" class="zone-select" placeholder="Semak di lembaga zakat negeri anda" oninput="calcZakatIncome()"></div>';
+    html += '<div class="disclaimer" id="ziResult" style="margin-top:6px; margin-bottom:0;">Masukkan nilai nisab semasa (rujuk lembaga zakat negeri anda) untuk kira.</div>';
+    html += '</div>';
+    return html;
+  }
+
   function renderCategoryPage(key) {
     const cat = CATEGORIES.find(c => c.key === key);
     if (!cat.ready) {
       return '<div class="empty-hint">' + cat.emoji + '<br><br>' + cat.label + ' akan datang tidak lama lagi.</div>';
     }
     if (key === 'waktu') { return renderWaktuPage(); }
+    if (key === 'kiblat') { return renderKiblatPage(); }
+    if (key === 'tasbih') { return renderTasbihPage(); }
+    if (key === 'checklist') { return renderChecklistPage(); }
+    if (key === 'zakat') { return renderZakatPage(); }
+    if (key === 'favorites') { return renderFavoritesPage(); }
     if (key === 'solat') {
       let html = '<div class="disclaimer"><b>Nota ketepatan:</b> Niat mengikut templat piawai mazhab Syafi\'i yang digunapakai meluas di Malaysia, disemak silang dengan beberapa rujukan awam (termasuk yang memetik Pejabat Mufti Wilayah Persekutuan &amp; Mufti Pahang). Untuk hukum/tatacara terperinci sesuatu situasi khusus, sila rujuk terus pejabat mufti negeri anda.</div>';
       html += currentSolat ? renderSolatDetail(currentSolat) : renderSolatHub();
